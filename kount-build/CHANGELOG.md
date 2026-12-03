@@ -21,6 +21,64 @@ entry is refused by every build, and so is a top entry whose store version is no
 entry's (every store refuses an equal or lower version); earlier `candidate` entries do not count, and every `## `
 heading below the top must be an entry.
 
+## browser-v2026.11.0+kount.2 — release
+
+The fill on launch only (`.cursor/plans/plan-platform-kount-protect-operator-items-2026-12-02-extension-fill.md`, Stage C
+of the Kount Protect operator items of 2026-12-02; README § The launch-only fill and the PIN guard); the same upstream
+`browser-v2026.11.0` = `28b247ac34877882aaef4faea082a9f3bb201114`; manifest version `2026.11.0.2`. The queue is twelve
+patches:
+- new, 0012 (`fill-on-launch-only`, owning `apps/browser/src/autofill/background/autofill-orchestrator.ts`): a page-load
+  fill takes only a login a Kount Protect tile launch armed in the last two minutes — no last-launched or last-used
+  fallback (Design Decision 1); for a page-load request it withholds the fill from every frame when a frame on Kount ID's
+  origin holds a password field without the `current-password` token (a PIN; Design Decision 5), when the active
+  account is no longer the one the login was chosen under (must-handle row 40), or when the records' decision, taken
+  again just before the commit and confirmed synchronously with nothing awaited before it, no longer chooses that login
+  — the records keep a revision, moved at every launch heard, resolved or cleared and at every change of active
+  account, and the commit needs it unchanged, the record inside its two minutes and the same login; the clock is read
+  after the decision's waits, so a wait for the vault's unlock never extends the two minutes (round 14 PR-REG-1401,
+  round 13 PR-MED-1301, round 12 PR-HIGH-1201). The in-field
+  menu, the shortcut and the popup keep upstream's lines.
+- the pick hook (`overlay/…/kount/protect-pick.background.ts`): a launch with no `a` is read as "no shared login" and
+  marks the person's own login for the opened address — an individual-vault login, on the Kount vault only, waiting for
+  an unlock for two minutes at most and only while its account stays the active one — a switch away drops it (Design
+  Decisions 3 and 4; round 13 PR-MED-1303); a launch's full address is let go of when it resolves, is pushed out by the
+  bound, at a logout or a switch, and at the latest when its two minutes end, with no later event needed — what is
+  scheduled holds only the launch's number (round 12 PR-MED-1202, round 13 PR-REG-1302) — except that a resolution
+  stalled by a lock or logout before the matcher keeps the launches queued behind it until it returns (accepted, round
+  14 PR-MED-1402; README § The pick hook); every accepted launch writes a launch record when it
+  is heard — the heard time and the opened host, then the account and the login it resolved to — in the extension's
+  session memory, never on disk; a record counts for two minutes and is deleted at the next launch, at any logout or
+  with the browser session (Design Decision 10).
+- new overlay files: `launch-fill.ts` (the two-minute window, the selection rule and the PIN guard as pure rules),
+  `launch-records.ts` (the session store) and `launch-fill.spec.ts`; `build-constants.ts` gains `KOUNT_ID_ORIGIN`
+  (production `https://id.kount.com.au`; a proofs build `http://127.0.0.1:8183`, `build/build.sh`), read back by
+  `build/check-artefacts.mjs` from its one use site in `background.js`.
+- no new permission: the session memory is upstream's `memoryStorageService` under the `storage` permission both
+  manifests already declare (README § What upstream does at `browser-v2026.11.0`).
+- the store kit's texts (`store/listing-text.md`'s fill bullet, the reviewers' steps, the privacy statement and the
+  permission justifications) and the staff notice give the new rule.
+
+Checks on the candidate tree (2026-12-03, the plan's T2.4, again after review round 14): the spec 303 / 303 in 4 files
+(the pick hook 106, the launch-only fill 95, the page marker 66, the sign-in 36); the store build's artefact check 0
+problems, on packages stamped `2026.11.0.2` from this entry; the browser proofs are the plan's Phase 3.
+
+Checks on the final tree (2026-12-03, the plan's T3.5, locally — the CI lane has no Docker): `apply.sh --check` 12
+patches; the spec 303 / 303 in 4 files; the store build's artefact check 0 problems (3 packages) and the proofs build's
+0 problems (3 packages); the browser proofs Chromium 39 / 39, Edge 39 / 39, Firefox 35 / 35 on the local Kount vault
+image (`vaultwarden-kount:kext-extension-fill`, `1.37.5+kount.3`), again after review round 19's proof fixes; and with
+the PIN guard's call removed in a scratch build, exactly the two PIN proofs failing (Chromium 37 / 39, Firefox 33 / 35).
+Item 7 (Access's password page) is not in this build: its HTML is awaited (`docs/access-password-menu-2026-12.md`).
+The manual checklist's item 1 (Firefox's E1, by hand on the proofs build) passed on 2026-12-03, run by the agent on the
+proofs build against the local Kount vault image (Firefox ESR 153.7.0): with the vault locked, the `single` tile opened
+the vendor page and filled nothing; after the unlock the page filled `single` after one reload, 23.4 s after the click.
+Turned from `candidate` into `release` in PR-B's own pull request on that result (review round 19 PR-MED-1905). The
+checklist's items 2 and 3 are at the plan's T6.2.
+
+The proofs' Firefox image is now Firefox ESR `153.8.0esr-1~deb12u1` (2026-12-03, the plan's T4.1a): Debian stopped
+serving `153.7.0esr-1~deb12u1` and the build lane's first run for this release (47027311956) failed preparing the proofs
+containers. The build itself is unchanged. On a proofs build of the bumped tree against the local Kount vault image:
+`BROWSER Firefox 153.8.0`, Firefox 35 / 35; Chromium's and Edge's images did not change and were not re-run.
+
 ## browser-v2026.11.0+kount.1 — release
 
 The rebase on upstream `browser-v2026.11.0` = `28b247ac34877882aaef4faea082a9f3bb201114` (published 2026-11-19; README
@@ -42,8 +100,21 @@ The queue is the same eleven patches; nothing the Kount build does changed:
 Turned from `candidate` into `release` on 2026-11-20, in the rebase's own pull request, after the checks ran green on
 the candidate tree (README § The release recipe, step 1): the spec 158 / 158, the store and proofs builds' artefact
 checks 0 problems, the browser proofs Chromium 25 / 25, Edge 25 / 25, Firefox 23 / 23 on the local Kount vault image.
-Built for the stores and not yet published: the manual checklist's items 1–3, the build lane's `publish=true` run, the
-source on the public fork and the submissions are still owed.
+Release record (2026-11-21, the sign-in, lock and look plan's T1.R, on the operator's word in chat — "publish
+2026.11.0.1" — after the green dry run): build lane run
+[44744039708](https://github.com/kountlabs/kount-platform/actions/runs/44744039708) (`publish=true`, from `main`
+`c04d9d375955ec6aef4b9fae9ebb00ce54c2ebe4`, the merge of PR #1985); the packages' sha256 — `kount-protect-chrome.zip`
+`d4196211224dbf771c024df82ddcbecacfc3a9bdcba2bafa34bc1292d64084a2`, `kount-protect-edge.zip`
+`4c6a617d8d285b2833f1a93af2d4edf3086de2a62f1c8d879601b34ec025cacf`, `kount-protect-firefox.zip`
+`05634f4510f618403c6521f49e17d8980829cb929bba87d4d368bddbee5498cf` (the source archive
+`e8786ef858f2fd3cf4e3ab83523eeee3c88a4e783fa260566f60d67adba2657e`); the source at
+`https://github.com/kountlabs/clients/tree/browser-v2026.11.0+kount.1`, branch `kount/browser-v2026.11.0`, commit
+`20bab830edf00086858bd0c5e76caa7fddef5449` (one root commit equal to the source archive), pushed before any upload;
+publish lane dry run [44748969902](https://github.com/kountlabs/kount-platform/actions/runs/44748969902), then the upload
+[44843846941](https://github.com/kountlabs/kount-platform/actions/runs/44843846941) (`dry_run=false`): the Chrome Web
+Store `PENDING_REVIEW`, addons.mozilla.org version 2026.11.0.1 created with the source archive, Edge not offered
+(skipped). The manual checklist's item 2 (a real "Sign in with Kount ID" with no e-mail, back to an unlocked vault)
+PASSED in Chrome and Firefox on these packages against production's vault `1.37.5+kount.3` (the operator, 2026-11-21).
 
 ## browser-v2026.10.2+kount.2 — release
 
@@ -63,7 +134,9 @@ Phase 1, release group PR-A); manifest version `2026.10.2.2`. The lock does not 
 
 Turned from `candidate` into `release` on 2026-11-19, in release group PR-A's pull request (PR #1952), with T1.3–T1.7
 green on the final tree (README § The release recipe, step 1). Its accepted residuals are in README § Accepted residuals.
-Built for the stores and not yet published: T1.8 (the submissions) and T1.R (the release record) are the operator's.
+Never submitted: the rebase `browser-v2026.11.0+kount.1` (above) carries the same patches and was released in its place
+(the operator's choice, 2026-11-21 — one store review instead of two, inside the 7-day rule for upstream
+`browser-v2026.11.0`).
 
 ## browser-v2026.10.2+kount.1 — release
 

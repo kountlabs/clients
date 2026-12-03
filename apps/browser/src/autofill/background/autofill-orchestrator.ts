@@ -25,6 +25,9 @@ import { CipherType } from "@bitwarden/common/vault/enums";
 import { CipherRepromptType } from "@bitwarden/common/vault/enums/cipher-reprompt-type";
 import { CipherView } from "@bitwarden/common/vault/models/view/cipher.view";
 
+import { KOUNT_ID_ORIGIN } from "../../kount/build-constants";
+import { LaunchFill } from "../../kount/launch-fill";
+import { LaunchDecision, launchRecords } from "../../kount/launch-records";
 import { BrowserApi } from "../../platform/browser/browser-api";
 import { AutofillOutcome } from "../enums/autofill-outcome.enum";
 import {
@@ -116,6 +119,8 @@ interface PlannedFill {
   cipher: CipherView;
   cycleKey: string;
   options: Partial<AutoFillOptions>;
+  // Kount (patch 0012): the account the login was chosen under.
+  userId?: UserId;
 }
 
 /**
@@ -373,6 +378,33 @@ export class DefaultAutofillOrchestrator implements AutofillOrchestrator {
         return;
       }
 
+      // Kount (patch 0012): a page-load fill is withheld from every frame when a frame on Kount ID's origin holds a
+      // password field that is not a current password (a PIN). Otherwise the launch records decide again, and the
+      // active account is read after that decision began; a decision the store's revision overtook while it waited
+      // (any record written, completed or cleared, or the active account changed) is taken once more.
+      let launch: LaunchDecision<CipherView> | undefined;
+      if (request.kind === "pageLoad") {
+        if (LaunchFill.withholds(KOUNT_ID_ORIGIN, pageDetails) || plan.userId == null) {
+          return;
+        }
+        for (let attempt = 0; attempt < 2; attempt++) {
+          launch = await this.decideLaunchFill(target.url ?? "", plan.userId);
+          if ((await this.activeUserId()) !== plan.userId) {
+            return;
+          }
+          if (launch == null || launchRecords.revision === launch.revision) {
+            break;
+          }
+        }
+      }
+      // Kount (patch 0012): the one decision point, synchronous, with nothing awaited between it and the commit call:
+      // the revision unchanged, the record inside its two minutes now, the same login.
+      if (
+        request.kind === "pageLoad" &&
+        !launchRecords.stillDecides(launch, plan.cipher.id, this.now())
+      ) {
+        return;
+      }
       const result = await this.commit({
         tab: target,
         cipher: plan.cipher,
@@ -489,6 +521,7 @@ export class DefaultAutofillOrchestrator implements AutofillOrchestrator {
         allowUntrustedIframe: fromCommand,
         allowTotpAutofill: fromCommand,
       },
+      userId: activeUserId,
     };
   }
 
@@ -506,6 +539,12 @@ export class DefaultAutofillOrchestrator implements AutofillOrchestrator {
     if (reason === FillReason.userCommand) {
       return (await this.cipherService.getNextCipherForUrl(tabUrl, activeUserId)) ?? undefined;
     }
+    // Kount (patch 0012): a page-load fill takes only a login a Kount Protect tile launch armed in the last two
+    // minutes (the hook's launch records), else nothing: no last-launched or last-used fallback. (`reason` is read
+    // through a cast so upstream's own `isAutomatic` line below keeps compiling unchanged.)
+    if ((reason as FillReason) === FillReason.automatic) {
+      return (await this.decideLaunchFill(tabUrl, activeUserId))?.login;
+    }
     const isAutomatic = reason === FillReason.automatic;
     const lastLaunchedCipher = await this.cipherService.getLastLaunchedForUrl(
       tabUrl,
@@ -522,6 +561,22 @@ export class DefaultAutofillOrchestrator implements AutofillOrchestrator {
     }
     const cipher = await this.cipherService.getLastUsedForUrl(tabUrl, activeUserId, isAutomatic);
     return cipher ?? undefined;
+  }
+
+  /**
+   * Kount (patch 0012): the launch records' decision for a page under an account — the login, the heard time of the
+   * record that armed it and the store's revision. The store reads the clock after every wait (the matcher waits while
+   * the vault is locked), so no wait counts as time inside the launch's two minutes.
+   */
+  private async decideLaunchFill(
+    tabUrl: string,
+    userId: UserId,
+  ): Promise<LaunchDecision<CipherView> | undefined> {
+    const logins = await this.cipherService.getAllDecryptedForUrl(tabUrl, userId);
+    const pageLoadDefault = await firstValueFrom(
+      this.autofillSettingsService.autofillOnPageLoadDefault$,
+    );
+    return launchRecords.decide(tabUrl, userId, () => this.now(), logins, pageLoadDefault);
   }
 
   /** Selects the next card or identity cipher and the cache key its rotation index advances under. */

@@ -6,7 +6,7 @@
 #
 #   docker build -t kext-firefox-proofs:153 -f apps/kount-extension/build/firefox-proofs.Dockerfile apps/kount-extension/build
 FROM node:22-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da
-ARG FIREFOX_ESR_VERSION=153.7.0esr-1~deb12u1
+ARG FIREFOX_ESR_VERSION=153.8.0esr-1~deb12u1
 ARG GECKODRIVER_VERSION=0.37.1
 # The exact selenium-webdriver (the version the spike's image resolved, 2026-11-11); its own dependencies resolve by
 # their ranges, as the vault's Playwright install does — bumped by hand at a rebase.

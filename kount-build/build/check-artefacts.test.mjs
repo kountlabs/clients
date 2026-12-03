@@ -218,10 +218,12 @@ function pkg(target, { proofs = false, over = {} } = {}) {
   };
   const vault = proofs ? "https://127.0.0.1:8100" : "https://vault.kount.com.au";
   const protect = proofs ? "http://127.0.0.1:8180" : "https://protect.kount.com.au";
+  const kountId = proofs ? "http://127.0.0.1:8183" : "https://id.kount.com.au";
   const files = {
     "manifest.json": JSON.stringify(manifest),
     "_locales/en/messages.json": JSON.stringify({ extName: { message: "Kount Protect" } }, null, 2),
-    "background.js": `e.setEnvironment(nw.SelfHosted,{base:"${vault}"});const p=E$.listen(chrome.webRequest,"${protect}");e.set("Bitwarden-Client-Name",x);`,
+    // The extension-fill plan's Design Decision 5: patch 0012's one guard call carries Kount ID's origin.
+    "background.js": `e.setEnvironment(nw.SelfHosted,{base:"${vault}"});const p=E$.listen(chrome.webRequest,"${protect}");e.set("Bitwarden-Client-Name",x);if("pageLoad"===r.kind&&(Kf.withholds("${kountId}",o)||(yield this.activeUserId())!==s.userId))return;`,
     // The page marker's bundle as webpack writes it (unminified): the constant once, its one use (plan T1.4).
     "content/kount-protect-marker.js": `const KOUNT_PROTECT_ORIGIN = "${protect}";\nstartMarker(window, KOUNT_PROTECT_ORIGIN, chrome.runtime);\n`,
     // The About dialog's two paragraphs as Angular compiles them, then the import list (review round 54 PR-MED-049: the
@@ -367,6 +369,15 @@ describe("each rule, planted", () => {
     ["another SSO identifier in a proofs package", { mode: "--proofs", targets: ["chrome"] }, chrome({ "popup/main.js": (b) => b.replace('("","kount")', '("","acme")') }), /the sso constant is "acme": every package carries "kount"/],
     ["upstream's own SSO call with an e-mail is not the site", {}, chrome({ "popup/main.js": (b) => `${b}a.redirectToSsoLoginWithOrganizationSsoIdentifier(n,t.ssoOrganizationIdentifier);` }), null],
     ["a proofs site naming a const holding the production address", { mode: "--proofs", targets: ["chrome"] }, chrome({ "background.js": (b) => b.replace('{base:"https://127.0.0.1:8100"}', "{base:v$}") + 'const v$="https://vault.kount.com.au";' }), /the vault constant is "https:\/\/vault\.kount\.com\.au": a proofs package points at loopback/],
+    // The extension-fill plan, T2.2: Kount ID's origin, the fourth constant (patch 0012's PIN guard call).
+    ["no PIN guard call", {}, chrome({ "background.js": (b) => b.replace(".withholds(", ".withhold(") }), /the kountId constant's use site was found 0 times in background\.js/],
+    ["the PIN guard call twice", {}, firefox({ "background.js": (b) => `${b}if(Kf.withholds("https://id.kount.com.au",o))return;` }), /the kountId constant's use site was found 2 times in background\.js/],
+    ["another Kount ID origin", {}, chrome({ "background.js": (b) => b.replace('withholds("https://id.kount.com.au"', 'withholds("https://id-staging.kount.com.au"') }), /the kountId constant is "https:\/\/id-staging\.kount\.com\.au": a store package carries https:\/\/id\.kount\.com\.au/],
+    ["loopback Kount ID in a store package", {}, chrome({ "background.js": (b) => b.replace('withholds("https://id.kount.com.au"', 'withholds("http://127.0.0.1:8183"') }), /the kountId constant is "http:\/\/127\.0\.0\.1:8183": a store package carries https:\/\/id\.kount\.com\.au/],
+    ["the production Kount ID in a proofs package", { mode: "--proofs", targets: ["chrome"] }, chrome({ "background.js": (b) => b.replace("http://127.0.0.1:8183", "https://id.kount.com.au") }), /the kountId constant is "https:\/\/id\.kount\.com\.au": a proofs package points at loopback/],
+    ["the PIN guard call in the popup's bundle", {}, chrome({ "popup/main.js": (b) => `${b}Kf.withholds("https://id.kount.com.au",o);` }), /the kountId constant's use site is in popup\/main\.js: it belongs in background\.js alone/],
+    ["a PIN guard call naming a const never defined", {}, chrome({ "background.js": (b) => b.replace('withholds("https://id.kount.com.au"', "withholds(k$") }), /the kountId constant's use site reads k\$, which its file defines as a string 0 times/],
+    ["a PIN guard call naming the one const holding the origin passes", {}, chrome({ "background.js": (b) => b.replace('withholds("https://id.kount.com.au"', "withholds(k$") + 'const k$="https://id.kount.com.au";' }), null],
     // Plan T1.4: the page marker's bundle, the origin's second checked consumer (Decision 6, E55).
     ...["chrome", "edge", "firefox"].map((t) => [`no marker bundle in the ${t} package`, {}, { [t]: { "content/kount-protect-marker.js": undefined } }, new RegExp(`kount-protect-${t}\\.zip: no content/kount-protect-marker\\.js: the page marker's bundle is missing`)]),
     ["a marker bundle with another origin than the background's", {}, firefox({ "content/kount-protect-marker.js": (b) => b.replace("https://protect.kount.com.au", "https://protect.example.com") }), /the marker's origin is "https:\/\/protect\.example\.com", the background's "https:\/\/protect\.kount\.com\.au"/],
@@ -696,9 +707,9 @@ describe("each rule, planted", () => {
       ];
     })(),
     ["a long name under bitwarden_license/ is read whole and refused", { archive: (m) => [...m, { name: `./bitwarden_license/${"b".repeat(120)}.ts`, data: "x" }] }, {}, /the source archive carries \.\/bitwarden_license\/b{120}\.ts/],
-    // A proofs build archives the constants build.sh pointed at loopback: exactly those two lines, and only in --proofs.
+    // A proofs build archives the constants build.sh pointed at loopback: exactly those three lines, and only in --proofs.
     ["a store archive holding the loopback constants", { archive: (m) => m.map((x) => (x.name === "./apps/browser/src/kount/build-constants.ts" ? { ...x, data: archiveMembers(changelog("candidate"), KIT, LOCK, true).find((y) => y.name === x.name).data } : x)) }, {}, /\.\/apps\/browser\/src\/kount\/build-constants\.ts is not the kit's/],
-    ["a proofs archive whose constants carry a third change", { mode: "--proofs", targets: ["chrome"], archive: (m) => m.map((x) => (x.name === "./apps/browser/src/kount/build-constants.ts" ? { ...x, data: `${x.data}export const EXTRA = 1;\n` } : x)) }, {}, /\.\/apps\/browser\/src\/kount\/build-constants\.ts is not the kit's/],
+    ["a proofs archive whose constants carry a change of their own", { mode: "--proofs", targets: ["chrome"], archive: (m) => m.map((x) => (x.name === "./apps/browser/src/kount/build-constants.ts" ? { ...x, data: `${x.data}export const EXTRA = 1;\n` } : x)) }, {}, /\.\/apps\/browser\/src\/kount\/build-constants\.ts is not the kit's/],
     ["a source archive cut at a member boundary", {}, {}, /no end-of-archive block \(cut short\)/, (dir) => {
       const t = tar(archiveMembers(changelog("candidate")));
       writeFileSync(join(dir, "kount-protect-source.tar.gz"), zlib.gzipSync(t.subarray(0, t.length - 1024)));

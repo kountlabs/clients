@@ -94,7 +94,8 @@ upstream_commit="$(sed -n 's/^UPSTREAM_COMMIT=\([0-9a-f]\{40\}\)$/\1/p' "$root/u
 [ -n "$upstream_tag" ] && [ -n "$upstream_commit" ] || { echo "BUILD_FAIL reason=lock (no UPSTREAM_TAG or UPSTREAM_COMMIT line)" >&2; exit 1; }
 
 # The build constants (overlay/apps/browser/src/kount/build-constants.ts). A proofs build points them at loopback — the
-# throwaway vault and the stand-in for Protect's launch route — and its output is labelled …-proofs (plan E21).
+# throwaway vault, the stand-in for Protect's launch route and the stand-in's Kount ID (the extension-fill plan, Design
+# Decision 5) — and its output is labelled …-proofs (plan E21).
 constants="$tree/apps/browser/src/kount/build-constants.ts"
 if [ "$proofs" = 1 ]; then
   [ -f "$constants" ] || { echo "BUILD_FAIL reason=no-build-constants" >&2; exit 1; }
@@ -102,10 +103,13 @@ if [ "$proofs" = 1 ]; then
   sed -i \
     -e 's#^export const KOUNT_VAULT_BASE = .*#export const KOUNT_VAULT_BASE = "https://127.0.0.1:8100";#' \
     -e 's#^export const KOUNT_PROTECT_ORIGIN = .*#export const KOUNT_PROTECT_ORIGIN = "http://127.0.0.1:8180";#' \
+    -e 's#^export const KOUNT_ID_ORIGIN = .*#export const KOUNT_ID_ORIGIN = "http://127.0.0.1:8183";#' \
     "$constants"
-  grep -q '"https://127.0.0.1:8100"' "$constants" && grep -q '"http://127.0.0.1:8180"' "$constants" ||
+  grep -q '"https://127.0.0.1:8100"' "$constants" && grep -q '"http://127.0.0.1:8180"' "$constants" &&
+    grep -q '"http://127.0.0.1:8183"' "$constants" ||
     { echo "BUILD_FAIL reason=proofs-constants" >&2; exit 1; }
-elif [ -f "$constants" ] && ! grep -q '"https://vault.kount.com.au"' "$constants"; then
+elif [ -f "$constants" ] && { ! grep -q '"https://vault.kount.com.au"' "$constants" ||
+  ! grep -q '"https://id.kount.com.au"' "$constants"; }; then
   echo "BUILD_FAIL reason=release-constants (the tree holds a proofs build's constants: run apply.sh)" >&2
   exit 1
 fi

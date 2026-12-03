@@ -75,8 +75,13 @@ import { NO_LICENCE_FILE, OTHER_MATERIAL, materialPresent, noticeSections, sourc
 import { APPROVED_ATTRIBUTION, ATTRIBUTION_MARKER, ATTRIBUTION_WORDING } from "./tools/brand-residue.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const PRODUCTION = { vault: "https://vault.kount.com.au", protect: "https://protect.kount.com.au", sso: "kount" };
-// The two constants' use sites. Each holds the constant either as the literal (the minifier inlines a constant read
+const PRODUCTION = {
+  vault: "https://vault.kount.com.au",
+  protect: "https://protect.kount.com.au",
+  sso: "kount",
+  kountId: "https://id.kount.com.au",
+};
+// The build constants' use sites (four, below). Each holds the constant either as the literal (the minifier inlines a constant read
 // once in its bundle) or as the name of the ONE `const` the minifier keeps when the bundle reads it more than once
 // (plan T1.4: the shared Kount-environment test reads the vault base in the background too) — then the name must have
 // exactly one string definition in the same file, and that string is the value read back.
@@ -84,6 +89,9 @@ const VAULT_SITE = /\.SelfHosted,\{base:(?:"([^"\\]*)"|([A-Za-z_$][\w$]*))\}/g;
 const PROTECT_SITE = /\.listen\(chrome\.webRequest,(?:"([^"\\]*)"|([A-Za-z_$][\w$]*))\)/g;
 // The SSO identifier (sign-in-lock-and-look T1.3): the sign-in screen's one call that starts SSO with NO e-mail.
 const SSO_SITE = /\.redirectToSsoLoginWithOrganizationSsoIdentifier\("",(?:"([^"\\]*)"|([A-Za-z_$][\w$]*))\)/g;
+// Kount ID's origin (the extension-fill plan, Design Decision 5): patch 0012's one call of the PIN guard, whose static
+// method's name the minifier keeps — `LaunchFill.withholds(<origin>,<page details>)`.
+const KOUNT_ID_SITE = /\.withholds\((?:"([^"\\]*)"|([A-Za-z_$][\w$]*)),/g;
 /**
  * Each use site's value: its literal, its name's one `const` string definition, or `{ name, definitions }` when that is
  * not exactly one. Only the `const` forms the pinned builds emit count as a definition — `const NAME="…"`, or NAME as a
@@ -100,7 +108,13 @@ function siteValues(text, pattern) {
   });
 }
 // Where each constant's use site must be (round 11 PR-MED-056): the bundle that actually runs it.
-const SITE_OWNERS = { vault: "background.js", protect: "background.js", sso: "popup/main.js" };
+const SITE_OWNERS = { vault: "background.js", protect: "background.js", sso: "popup/main.js", kountId: "background.js" };
+const SITES = [
+  ["vault", VAULT_SITE],
+  ["protect", PROTECT_SITE],
+  ["sso", SSO_SITE],
+  ["kountId", KOUNT_ID_SITE],
+];
 /** The bundle's code lines: comment lines (`//`, `/*`, `*`) left out, so a comment never counts as the call. */
 function codeOnly(text) {
   return text
@@ -726,13 +740,14 @@ function filesUnder(root, rel = "", out = new Map()) {
  * Throws when the kit itself cannot be read whole.
  */
 /**
- * A proofs build points the build constants at loopback before it archives the tree (build.sh: the two `sed` lines,
- * whole-line replacements), so its archive holds the overlay's constants file with exactly these two lines changed.
+ * A proofs build points the build constants at loopback before it archives the tree (build.sh: the three `sed` lines,
+ * whole-line replacements), so its archive holds the overlay's constants file with exactly these three lines changed.
  */
 const CONSTANTS_FILE = "./apps/browser/src/kount/build-constants.ts";
 const PROOFS_CONSTANTS = [
   [/^export const KOUNT_VAULT_BASE = .*$/m, 'export const KOUNT_VAULT_BASE = "https://127.0.0.1:8100";'],
   [/^export const KOUNT_PROTECT_ORIGIN = .*$/m, 'export const KOUNT_PROTECT_ORIGIN = "http://127.0.0.1:8180";'],
+  [/^export const KOUNT_ID_ORIGIN = .*$/m, 'export const KOUNT_ID_ORIGIN = "http://127.0.0.1:8183";'],
 ];
 
 export function archiveRequirements(kitRoot, records, { proofs = false } = {}) {
@@ -1417,18 +1432,18 @@ export function checkArtefacts(dir, { mode = "store", appDir = join(HERE, ".."),
     }
 
     // The build constants, each from its one use site.
-    const sites = { vault: [], protect: [], sso: [] };
-    const elsewhere = { vault: [], protect: [], sso: [] };
+    const sites = Object.fromEntries(SITES.map(([which]) => [which, []]));
+    const elsewhere = Object.fromEntries(SITES.map(([which]) => [which, []]));
     for (const e of entries) {
       if (!e.name.endsWith(".js")) continue;
       const text = e.data.toString("utf8");
-      for (const [which, pattern] of [["vault", VAULT_SITE], ["protect", PROTECT_SITE], ["sso", SSO_SITE]]) {
+      for (const [which, pattern] of SITES) {
         const values = siteValues(text, pattern);
         if (e.name === SITE_OWNERS[which]) sites[which].push(...values);
         else if (values.length > 0) elsewhere[which].push(e.name);
       }
     }
-    for (const which of ["vault", "protect", "sso"]) {
+    for (const [which] of SITES) {
       if (elsewhere[which].length > 0) p(`the ${which} constant's use site is in ${elsewhere[which].join(", ")}: it belongs in ${SITE_OWNERS[which]} alone`);
       if (sites[which].length !== 1) {
         p(`the ${which} constant's use site was found ${sites[which].length} times in ${SITE_OWNERS[which]} (want exactly 1)`);
