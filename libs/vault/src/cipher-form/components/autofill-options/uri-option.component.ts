@@ -1,0 +1,388 @@
+// FIXME: Update this file to be type safe and remove this and next line
+// @ts-strict-ignore
+import { DragDropModule } from "@angular/cdk/drag-drop";
+import {
+  Component,
+  computed,
+  ElementRef,
+  EventEmitter,
+  forwardRef,
+  Input,
+  input,
+  Output,
+  signal,
+  ViewChild,
+  viewChild,
+} from "@angular/core";
+import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
+import {
+  ControlValueAccessor,
+  FormBuilder,
+  NG_VALUE_ACCESSOR,
+  ReactiveFormsModule,
+} from "@angular/forms";
+
+import { JslibModule } from "@bitwarden/angular/jslib.module";
+import {
+  DESKTOP_APP_URI_PREFIX,
+  DesktopAutotypePairingUri,
+} from "@bitwarden/common/desktop-native/models/desktop-autotype-pairing-uri";
+import {
+  UriMatchStrategy,
+  UriMatchStrategySetting,
+} from "@bitwarden/common/models/domain/domain-service";
+import { I18nService } from "@bitwarden/common/platform/abstractions/i18n.service";
+import {
+  DialogService,
+  FormFieldModule,
+  IconButtonModule,
+  SelectComponent,
+  SelectModule,
+} from "@bitwarden/components";
+
+import { AdvancedUriOptionDialogComponent } from "./advanced-uri-option-dialog.component";
+
+/** How a desktop app row was created */
+export const DesktopAppRow = Object.freeze({
+  /** Loaded from the cipher with a desktop app URI */
+  Saved: "saved",
+  /** Added by the user as a desktop app */
+  New: "new",
+} as const);
+export type DesktopAppRow = (typeof DesktopAppRow)[keyof typeof DesktopAppRow];
+
+// FIXME(https://bitwarden.atlassian.net/browse/CL-764): Migrate to OnPush
+// eslint-disable-next-line @angular-eslint/prefer-on-push-component-change-detection
+@Component({
+  selector: "vault-autofill-uri-option",
+  templateUrl: "./uri-option.component.html",
+  host: {
+    class:
+      "tw-flex tw-flex-col tw-p-3 -tw-mx-3 tw-gap-4 tw-bg-background tw-text-main tw-rounded-lg first:-tw-mt-3 last-of-type:tw-mb-0",
+  },
+  providers: [
+    {
+      provide: NG_VALUE_ACCESSOR,
+      useExisting: forwardRef(() => UriOptionComponent),
+      multi: true,
+    },
+  ],
+  imports: [
+    DragDropModule,
+    FormFieldModule,
+    ReactiveFormsModule,
+    IconButtonModule,
+    JslibModule,
+    SelectModule,
+  ],
+})
+export class UriOptionComponent implements ControlValueAccessor {
+  // FIXME(https://bitwarden.atlassian.net/browse/CL-903): Migrate to Signals
+  // eslint-disable-next-line @angular-eslint/prefer-signals
+  @ViewChild("uriInput")
+  private inputElement: ElementRef<HTMLInputElement>;
+
+  // FIXME(https://bitwarden.atlassian.net/browse/CL-903): Migrate to Signals
+  // eslint-disable-next-line @angular-eslint/prefer-signals
+  @ViewChild("matchDetectionSelect")
+  private matchDetectionSelect: SelectComponent<UriMatchStrategySetting>;
+
+  private readonly appSelect = viewChild<SelectComponent<string>>("appSelect");
+
+  protected uriForm = this.formBuilder.group({
+    uri: [null as string],
+    matchDetection: [null as UriMatchStrategySetting],
+  });
+
+  /** The URI last written to this row by the parent form */
+  private readonly writtenUri = signal<string | null>(null);
+
+  /**
+   * The desktop app saved on the cipher, so the dropdown shows the paired app's name. A saved URI
+   * that isn't a valid pairing URI is labeled as an invalid pairing.
+   */
+  private readonly savedAppOption = computed(() => {
+    const uri = this.writtenUri();
+    if (this.desktopAppRow() !== DesktopAppRow.Saved || uri == null) {
+      return null;
+    }
+
+    // The saved string is the option's value, so the selection matches it exactly and it is saved
+    // unchanged
+    const appName = DesktopAutotypePairingUri.fromString(uri)?.data.appData.name;
+    return { label: appName ?? this.i18nService.t("invalidAppPairing"), value: uri };
+  });
+
+  /**
+   * The desktop apps that can be selected for a desktop app URI. Each option is labeled with the
+   * app's name, and its value is the Desktop Autotype Pairing URI string saved as the login URI.
+   */
+  // TODO: Add the apps that can be paired to the options for new desktop app URIs. This will be
+  // implemented in https://bitwarden.atlassian.net/browse/PM-38788
+  protected readonly appOptions = computed(() => {
+    const savedAppOption = this.savedAppOption();
+    return savedAppOption == null ? [] : [savedAppOption];
+  });
+
+  protected uriMatchOptions: {
+    label: string;
+    value: UriMatchStrategySetting;
+    disabled?: boolean;
+  }[] = [
+    { label: this.i18nService.t("default"), value: null },
+    { label: this.i18nService.t("baseDomain"), value: UriMatchStrategy.Domain },
+    { label: this.i18nService.t("host"), value: UriMatchStrategy.Host },
+    { label: this.i18nService.t("exact"), value: UriMatchStrategy.Exact },
+    { label: this.i18nService.t("never"), value: UriMatchStrategy.Never },
+    { label: this.i18nService.t("uriAdvancedOption"), value: null, disabled: true },
+    { label: this.i18nService.t("startsWith"), value: UriMatchStrategy.StartsWith },
+    { label: this.i18nService.t("regEx"), value: UriMatchStrategy.RegularExpression },
+  ];
+
+  protected advancedOptionWarningMap: Partial<Record<UriMatchStrategySetting, string>> = {
+    [UriMatchStrategy.StartsWith]: "startsWithAdvancedOptionWarning",
+    [UriMatchStrategy.RegularExpression]: "regExAdvancedOptionWarning",
+  };
+
+  /**
+   * Whether the option can be reordered. If false, the reorder button will be hidden.
+   */
+  // FIXME(https://bitwarden.atlassian.net/browse/CL-903): Migrate to Signals
+  // eslint-disable-next-line @angular-eslint/prefer-signals
+  @Input({ required: true })
+  canReorder: boolean;
+
+  /**
+   * Whether the URI can be removed from the form. If false, the remove button will be hidden.
+   */
+  // FIXME(https://bitwarden.atlassian.net/browse/CL-903): Migrate to Signals
+  // eslint-disable-next-line @angular-eslint/prefer-signals
+  @Input({ required: true })
+  canRemove: boolean;
+
+  /**
+   * The user's current default match detection strategy. Will be displayed in () after "Default"
+   */
+  // FIXME(https://bitwarden.atlassian.net/browse/CL-903): Migrate to Signals
+  // eslint-disable-next-line @angular-eslint/prefer-signals
+  @Input({ required: true })
+  set defaultMatchDetection(value: UriMatchStrategySetting) {
+    // The default selection has a value of `null` avoid showing "Default (Default)"
+    if (value === null) {
+      return;
+    }
+
+    this.uriMatchOptions[0].label = this.i18nService.t(
+      "defaultLabelWithValue",
+      this.uriMatchOptions.find((o) => o.value === value)?.label,
+    );
+  }
+
+  /**
+   * The index of the URI in the form. Used to render the correct label.
+   */
+  // FIXME(https://bitwarden.atlassian.net/browse/CL-903): Migrate to Signals
+  // eslint-disable-next-line @angular-eslint/prefer-signals
+  @Input({ required: true }) index: number;
+
+  /**
+   * When true, desktop app rows (see `desktopAppRow`) are shown as desktop apps: a dropdown of
+   * desktop app names labeled "Desktop app". When false, they're shown like any other URI, as a
+   * "Website (URI)" text input. Should only be true when the WindowsDesktopAutotypeGA feature flag
+   * is enabled.
+   */
+  readonly recognizeDesktopApps = input(false);
+
+  /**
+   * How this row was created, when it's a desktop app row. The parent sets it when it creates the
+   * row, so typing a desktop app URI into a website row doesn't make it a desktop app row.
+   */
+  readonly desktopAppRow = input<DesktopAppRow | null>(null);
+
+  // FIXME(https://bitwarden.atlassian.net/browse/CL-903): Migrate to Signals
+  // eslint-disable-next-line @angular-eslint/prefer-output-emitter-ref
+  @Output()
+  onKeydown = new EventEmitter<KeyboardEvent>();
+
+  /**
+   * Emits when the remove button is clicked and URI should be removed from the form.
+   */
+  // FIXME(https://bitwarden.atlassian.net/browse/CL-903): Migrate to Signals
+  // eslint-disable-next-line @angular-eslint/prefer-output-emitter-ref
+  @Output()
+  remove = new EventEmitter<void>();
+
+  /** Whether the user opened the match detection options with the toggle */
+  private matchDetectionOpen = false;
+
+  /** Whether the match detection options are shown. Desktop apps don't use match detection. */
+  protected get showMatchDetection(): boolean {
+    return this.matchDetectionOpen && !this.isAppUri;
+  }
+
+  /** The most recent match strategy, used to restore it when a change is declined or cancelled */
+  private lastMatchDetection: UriMatchStrategySetting = null;
+
+  protected toggleMatchDetection() {
+    this.matchDetectionOpen = !this.matchDetectionOpen;
+    if (this.matchDetectionOpen) {
+      setTimeout(() => this.matchDetectionSelect?.select()?.focus(), 0);
+    }
+  }
+
+  /**
+   * Returns true if this row is shown as a desktop app: desktop apps are recognized, the row was
+   * created as a desktop app row, and its URI starts with the desktop app scheme. The URI may not
+   * be a valid pairing.
+   */
+  protected get isAppUri(): boolean {
+    return (
+      this.recognizeDesktopApps() &&
+      this.desktopAppRow() != null &&
+      (this.uriForm.controls.uri.value?.startsWith(DESKTOP_APP_URI_PREFIX) ?? false)
+    );
+  }
+
+  protected get uriLabel() {
+    if (this.isAppUri) {
+      return this.index === 0
+        ? this.i18nService.t("desktopApp")
+        : this.i18nService.t("desktopAppCount", this.index + 1);
+    }
+
+    return this.index === 0
+      ? this.i18nService.t("websiteUri")
+      : this.i18nService.t("websiteUriCount", this.index + 1);
+  }
+
+  protected get toggleTitle() {
+    return this.i18nService.t(
+      this.showMatchDetection
+        ? "hideMatchDetectionNoPlaceholder"
+        : "showMatchDetectionNoPlaceholder",
+    );
+  }
+
+  // NG_VALUE_ACCESSOR implementation
+  private onChange: any = () => {};
+  private onTouched: any = () => {};
+
+  protected handleKeydown(event: KeyboardEvent) {
+    this.onKeydown.emit(event);
+  }
+
+  constructor(
+    private dialogService: DialogService,
+    private formBuilder: FormBuilder,
+    private i18nService: I18nService,
+  ) {
+    this.uriForm.valueChanges.pipe(takeUntilDestroyed()).subscribe((value) => {
+      this.onChange(value);
+    });
+
+    this.uriForm.statusChanges.pipe(takeUntilDestroyed()).subscribe(() => {
+      this.onTouched();
+    });
+
+    this.uriForm.controls.matchDetection.valueChanges
+      .pipe(takeUntilDestroyed())
+      .subscribe((current) => this.handleMatchDetectionChange(current));
+  }
+
+  /**
+   * Compares a user-selected match strategy against the last known strategy, which `writeValue` and silent
+   * restores also keep current, and runs the confirmation for a newly selected advanced strategy.
+   */
+  private handleMatchDetectionChange(current: UriMatchStrategySetting) {
+    const previous = this.lastMatchDetection;
+    this.lastMatchDetection = current;
+
+    if (previous === current) {
+      return;
+    }
+
+    this.handleAdvancedMatch(previous, current);
+  }
+
+  private handleAdvancedMatch(previous: UriMatchStrategySetting, current: UriMatchStrategySetting) {
+    const isAdvanced =
+      current === UriMatchStrategy.StartsWith || current === UriMatchStrategy.RegularExpression;
+
+    if (!isAdvanced) {
+      return;
+    }
+
+    AdvancedUriOptionDialogComponent.open(this.dialogService, {
+      contentKey: this.advancedOptionWarningMap[current],
+      // The control already holds the selected advanced strategy
+      onContinue: () => {},
+      onCancel: () => {
+        this.restoreMatchDetection(previous);
+      },
+    });
+  }
+
+  /**
+   * Sets the match strategy without emitting a change, so restoring a declined strategy does not re-run the
+   * advanced option confirmation, then notifies the parent form of the restored value.
+   */
+  private restoreMatchDetection(value: UriMatchStrategySetting) {
+    this.uriForm.controls.matchDetection.setValue(value, { emitEvent: false });
+    this.lastMatchDetection = value;
+    this.onChange(this.uriForm.value);
+  }
+
+  focusInput() {
+    if (this.isAppUri) {
+      this.appSelect()?.select()?.focus();
+      return;
+    }
+
+    if (this.inputElement?.nativeElement) {
+      this.inputElement.nativeElement.focus();
+    }
+  }
+
+  removeUri() {
+    this.remove.emit();
+  }
+
+  // NG_VALUE_ACCESSOR implementation
+  writeValue(value: { uri: string; matchDetection: UriMatchStrategySetting | null }): void {
+    if (value) {
+      this.uriForm.setValue(
+        {
+          uri: value.uri ?? "",
+          matchDetection: value.matchDetection ?? null,
+        },
+        { emitEvent: false },
+      );
+      this.lastMatchDetection = value.matchDetection ?? null;
+      this.writtenUri.set(value.uri ?? null);
+    }
+  }
+
+  registerOnChange(fn: () => void): void {
+    this.onChange = fn;
+  }
+
+  registerOnTouched(fn: any): void {
+    this.onTouched = fn;
+  }
+
+  setDisabledState?(isDisabled: boolean): void {
+    isDisabled ? this.uriForm.disable() : this.uriForm.enable();
+  }
+
+  getMatchHints() {
+    const hints = ["uriMatchDefaultStrategyHint"];
+    const strategy = this.uriForm.get("matchDetection")?.value;
+    if (
+      strategy === UriMatchStrategy.StartsWith ||
+      strategy === UriMatchStrategy.RegularExpression
+    ) {
+      hints.push(this.advancedOptionWarningMap[strategy]);
+    }
+    return hints;
+  }
+}
